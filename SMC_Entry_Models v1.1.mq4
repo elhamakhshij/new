@@ -1,18 +1,22 @@
 #property strict
 #property indicator_chart_window
-#property indicator_buffers 6
+#property indicator_buffers 8
 #property indicator_color1 Lime
 #property indicator_color2 Red
 #property indicator_color3 Aqua
 #property indicator_color4 Orange
 #property indicator_color5 DeepSkyBlue
 #property indicator_color6 Magenta
+#property indicator_color7 Gold
+#property indicator_color8 Crimson
 #property indicator_width1 2
 #property indicator_width2 2
 #property indicator_width3 2
 #property indicator_width4 2
 #property indicator_width5 2
 #property indicator_width6 2
+#property indicator_width7 2
+#property indicator_width8 2
 
 input ENUM_TIMEFRAMES InpHigherTF = PERIOD_M15;
 input int InpSwingStrength = 3;
@@ -26,6 +30,8 @@ input bool InpUseWickForBlocks = true;
 input bool InpShowScheme1 = true;
 input bool InpShowScheme2 = true;
 input bool InpShowScheme3 = true;
+input bool InpShowScheme4 = true;
+input bool InpShowScheme5 = true;
 input bool InpShowSignalArrows = true;
 input bool InpOnlyCoreVideoElements = false;
 input bool InpApplyChartTheme = true;
@@ -37,6 +43,7 @@ input bool InpShowChoCh = true;
 input bool InpShowBoS = true;
 input bool InpShowIDM = true;
 input bool InpShowEntryLabels = true;
+input bool InpShowEntryPatternFrame = true;
 input bool InpShowStructureCircles = true;
 input int InpStructureCircleOuterSize = 6;
 input int InpStructureCircleInnerSize = 3;
@@ -51,6 +58,7 @@ input color InpConflictColor = clrRoyalBlue;
 input color InpPOIColor = clrDarkSlateBlue;
 input color InpBlockColor = clrSandyBrown;
 input color InpIFCColor = clrDimGray;
+input color InpPatternFrameColor = clrSlateGray;
 input color InpChartBackground = C'7,14,31';
 input color InpChartForeground = clrWhiteSmoke;
 input color InpBullCandleColor = clrWhiteSmoke;
@@ -62,6 +70,8 @@ double BuyScheme2[];
 double SellScheme2[];
 double BuyScheme3[];
 double SellScheme3[];
+double BuyScheme4[];
+double SellScheme4[];
 
 double g_pointValue = 0.0;
 string g_objectPrefix = "SMC_EM_";
@@ -114,12 +124,24 @@ int OnInit()
    SetIndexBuffer(5, SellScheme3);
    SetIndexLabel(5, "Scheme3 Sell");
 
+   SetIndexStyle(6, (InpShowSignalArrows ? DRAW_ARROW : DRAW_NONE));
+   SetIndexArrow(6, 233);
+   SetIndexBuffer(6, BuyScheme4);
+   SetIndexLabel(6, "Scheme4 Buy");
+
+   SetIndexStyle(7, (InpShowSignalArrows ? DRAW_ARROW : DRAW_NONE));
+   SetIndexArrow(7, 234);
+   SetIndexBuffer(7, SellScheme4);
+   SetIndexLabel(7, "Scheme4 Sell");
+
    ArrayInitialize(BuyScheme1, EMPTY_VALUE);
    ArrayInitialize(SellScheme1, EMPTY_VALUE);
    ArrayInitialize(BuyScheme2, EMPTY_VALUE);
    ArrayInitialize(SellScheme2, EMPTY_VALUE);
    ArrayInitialize(BuyScheme3, EMPTY_VALUE);
    ArrayInitialize(SellScheme3, EMPTY_VALUE);
+   ArrayInitialize(BuyScheme4, EMPTY_VALUE);
+   ArrayInitialize(SellScheme4, EMPTY_VALUE);
 
    g_pointValue = Point;
    if(Digits == 3 || Digits == 5)
@@ -332,6 +354,129 @@ void DrawZone(const string name,
    ObjectMove(0, name, 1, time2, price2);
 }
 
+void GetShiftRangeBounds(const int newerShift,
+                         const int olderShift,
+                         double &rangeLow,
+                         double &rangeHigh)
+{
+   int startShift = MathMax(0, newerShift);
+   int endShift = MathMin(Bars - 1, olderShift);
+   rangeLow = Low[startShift];
+   rangeHigh = High[startShift];
+
+   for(int s = startShift + 1; s <= endShift; s++)
+   {
+      if(Low[s] < rangeLow)
+         rangeLow = Low[s];
+      if(High[s] > rangeHigh)
+         rangeHigh = High[s];
+   }
+}
+
+string SchemePatternShort(const int scheme, const bool usesIFC)
+{
+   if(scheme == 1)
+      return("S1 ChoCh+IDM+OB");
+   if(scheme == 2)
+      return("S2 ChoCh+IFC Retest");
+   if(scheme == 3)
+      return(usesIFC ? "S3 ChoCh+BoS+IFC" : "S3 ChoCh+BoS+OB");
+   if(scheme == 4)
+      return("S4 POI+IFC Sweep");
+   if(scheme == 5)
+      return("S5 SMT Filter");
+   return("Entry Model");
+}
+
+string SchemePatternDetail(const int scheme, const int direction, const bool usesIFC)
+{
+   string side = (direction > 0 ? "Buy" : "Sell");
+
+   if(scheme == 1)
+      return(side + " from first IDM sweep into order block");
+   if(scheme == 2)
+      return(side + " on IFC retest after IDM liquidity grab");
+   if(scheme == 3)
+      return(side + (usesIFC ? " continuation after BoS using IFC retest" : " continuation after BoS using order block"));
+   if(scheme == 4)
+      return(side + " directly on IFC liquidity sweep inside POI");
+   if(scheme == 5)
+      return(side + " from POI block after liquidity, SMT block ignored");
+   return(side + " entry");
+}
+
+void DrawEntryPatternFrame(const int shift,
+                           const int direction,
+                           const int scheme,
+                           const bool usesIFC)
+{
+   if(!InpShowEntryPatternFrame)
+      return;
+
+   int newerShift = MathMax(0, shift - 1);
+   int olderShift = MathMin(Bars - 1, shift + 2);
+   double frameLow = 0.0;
+   double frameHigh = 0.0;
+   GetShiftRangeBounds(newerShift, olderShift, frameLow, frameHigh);
+
+   double padding = 10.0 * g_pointValue;
+   string frameName = MakeObjectName("PatternFrame", shift, scheme);
+   color frameColor = StructureColor(direction);
+
+   DrawZone(frameName,
+            Time[olderShift],
+            Time[newerShift],
+            frameHigh + padding,
+            frameLow - padding,
+            InpPatternFrameColor,
+            STYLE_DASH,
+            false);
+
+   DrawTextLabel(frameName + "_title",
+                 Time[shift],
+                 (direction > 0 ? frameLow - (padding * 2.0) : frameHigh + (padding * 2.0)),
+                 SchemePatternShort(scheme, usesIFC),
+                 frameColor,
+                 InpStructureTextSize);
+
+   if(!InpOnlyCoreVideoElements)
+   {
+      DrawTextLabel(frameName + "_detail",
+                    Time[shift],
+                    (direction > 0 ? frameLow - (padding * 3.5) : frameHigh + (padding * 3.5)),
+                    SchemePatternDetail(scheme, direction, usesIFC),
+                    frameColor,
+                    InpStructureTextSize);
+   }
+}
+
+void DrawSecondaryBlockHint(const int shift,
+                            const int scheme,
+                            const int blockShift,
+                            const double zoneLow,
+                            const double zoneHigh,
+                            const string text)
+{
+   if(blockShift < 0)
+      return;
+
+   DrawZone(MakeObjectName("SecondaryBlock", shift, scheme),
+            PastTime(blockShift, 1),
+            FutureTime(shift, 1),
+            zoneHigh,
+            zoneLow,
+            InpConflictColor,
+            STYLE_DOT,
+            true);
+
+   DrawTextLabel(MakeObjectName("SecondaryBlockText", shift, scheme),
+                 Time[blockShift],
+                 zoneHigh,
+                 text,
+                 InpConflictColor,
+                 InpStructureTextSize);
+}
+
 bool FindNearestFVG(const int signalShift,
                     const int olderLimitShift,
                     const int direction,
@@ -371,6 +516,23 @@ bool FindNearestFVG(const int signalShift,
    }
 
    return(false);
+}
+
+int FindNearestLiquidityPoint(const int signalShift,
+                              const int olderLimitShift,
+                              const int direction)
+{
+   int endShift = MathMin(Bars - InpSwingStrength - 1, olderLimitShift);
+
+   for(int s = signalShift + 1; s <= endShift; s++)
+   {
+      if(direction > 0 && IsSwingLow(s))
+         return(s);
+      if(direction < 0 && IsSwingHigh(s))
+         return(s);
+   }
+
+   return(-1);
 }
 
 bool IsBullishOrderBlock(const int shift)
@@ -583,6 +745,63 @@ bool FindNearestOrderBlock(const int signalShift,
    return(false);
 }
 
+bool FindOldestOrderBlock(const int signalShift,
+                          const int olderLimitShift,
+                          const int direction,
+                          double &zoneLow,
+                          double &zoneHigh,
+                          int &blockShift)
+{
+   int endShift = MathMin(Bars - 2, olderLimitShift);
+
+   for(int s = endShift; s >= signalShift + 1; s--)
+   {
+      if(direction > 0 && IsBullishOrderBlock(s))
+      {
+         GetBullishBlockZone(s, zoneLow, zoneHigh);
+         blockShift = s;
+         return(true);
+      }
+      if(direction < 0 && IsBearishOrderBlock(s))
+      {
+         GetBearishBlockZone(s, zoneLow, zoneHigh);
+         blockShift = s;
+         return(true);
+      }
+   }
+
+   return(false);
+}
+
+bool FindNewestOrderBlockBetween(const int signalShift,
+                                 const int olderBlockShift,
+                                 const int direction,
+                                 double &zoneLow,
+                                 double &zoneHigh,
+                                 int &blockShift)
+{
+   if(olderBlockShift <= signalShift + 1)
+      return(false);
+
+   for(int s = signalShift + 1; s < olderBlockShift; s++)
+   {
+      if(direction > 0 && IsBullishOrderBlock(s))
+      {
+         GetBullishBlockZone(s, zoneLow, zoneHigh);
+         blockShift = s;
+         return(true);
+      }
+      if(direction < 0 && IsBearishOrderBlock(s))
+      {
+         GetBearishBlockZone(s, zoneLow, zoneHigh);
+         blockShift = s;
+         return(true);
+      }
+   }
+
+   return(false);
+}
+
 bool IsBullishSweepFromIDM(const int shift, const int idmShift)
 {
    double tol = PriceTolerance();
@@ -618,6 +837,38 @@ bool IsBearishIFC(const int shift, const int idmShift)
       return(false);
 
    if(!IsBearishSweepFromIDM(shift, idmShift))
+      return(false);
+
+   if(Close[shift] >= Open[shift])
+      return(false);
+
+   double closeLocation = (High[shift] - Close[shift]) / range;
+   return(closeLocation >= InpIFCBodyRatio);
+}
+
+bool IsBullishIFCFromLiquidity(const int shift, const int liquidityShift)
+{
+   double range = High[shift] - Low[shift];
+   if(range <= 0.0)
+      return(false);
+
+   if(Low[shift] >= Low[liquidityShift] - PriceTolerance())
+      return(false);
+
+   if(Close[shift] <= Open[shift])
+      return(false);
+
+   double closeLocation = (Close[shift] - Low[shift]) / range;
+   return(closeLocation >= InpIFCBodyRatio);
+}
+
+bool IsBearishIFCFromLiquidity(const int shift, const int liquidityShift)
+{
+   double range = High[shift] - Low[shift];
+   if(range <= 0.0)
+      return(false);
+
+   if(High[shift] <= High[liquidityShift] + PriceTolerance())
       return(false);
 
    if(Close[shift] >= Open[shift])
@@ -843,6 +1094,92 @@ bool DetectScheme3(const int shift,
    return(false);
 }
 
+bool DetectScheme4(const int shift,
+                   const int direction,
+                   StructureBreak &chochInfo,
+                   int &liquidityShift,
+                   int &blockShift,
+                   double &zoneLow,
+                   double &zoneHigh)
+{
+   chochInfo.shift = -1;
+   chochInfo.level = 0.0;
+   liquidityShift = -1;
+   blockShift = -1;
+   zoneLow = 0.0;
+   zoneHigh = 0.0;
+
+   if(!FindRecentChoCh(shift, direction, chochInfo))
+      return(false);
+
+   liquidityShift = FindNearestLiquidityPoint(shift, chochInfo.shift + InpRetestWindow, direction);
+   if(liquidityShift < 0)
+      return(false);
+
+   if(!FindNearestOrderBlock(shift, chochInfo.shift + InpRetestWindow, direction, zoneLow, zoneHigh, blockShift))
+      return(false);
+
+   bool isIFC = (direction > 0 ? IsBullishIFCFromLiquidity(shift, liquidityShift) : IsBearishIFCFromLiquidity(shift, liquidityShift));
+   if(!isIFC)
+      return(false);
+
+   return(CandleTouchesZone(shift, zoneLow, zoneHigh));
+}
+
+bool DetectScheme5(const int shift,
+                   const int direction,
+                   StructureBreak &chochInfo,
+                   int &idmShift,
+                   int &originBlockShift,
+                   int &smtBlockShift,
+                   double &originLow,
+                   double &originHigh,
+                   double &smtLow,
+                   double &smtHigh)
+{
+   chochInfo.shift = -1;
+   chochInfo.level = 0.0;
+   idmShift = -1;
+   originBlockShift = -1;
+   smtBlockShift = -1;
+   originLow = 0.0;
+   originHigh = 0.0;
+   smtLow = 0.0;
+   smtHigh = 0.0;
+
+   if(!FindRecentChoCh(shift, direction, chochInfo))
+      return(false);
+
+   idmShift = FindFirstPullbackAfterChoCh(shift, chochInfo.shift, direction);
+   if(idmShift < 0)
+      return(false);
+
+   if(!FindOldestOrderBlock(shift, chochInfo.shift + InpRetestWindow, direction, originLow, originHigh, originBlockShift))
+      return(false);
+
+   if(!FindNewestOrderBlockBetween(shift, originBlockShift, direction, smtLow, smtHigh, smtBlockShift))
+      return(false);
+
+   if(direction > 0)
+   {
+      if(!IsBullishSweepFromIDM(shift, idmShift))
+         return(false);
+   }
+   else
+   {
+      if(!IsBearishSweepFromIDM(shift, idmShift))
+         return(false);
+   }
+
+   if(!CandleTouchesZone(shift, originLow, originHigh))
+      return(false);
+
+   if(CandleTouchesZone(shift, smtLow, smtHigh))
+      return(false);
+
+   return(true);
+}
+
 void ClearBuffersAt(const int shift)
 {
    BuyScheme1[shift] = EMPTY_VALUE;
@@ -851,6 +1188,8 @@ void ClearBuffersAt(const int shift)
    SellScheme2[shift] = EMPTY_VALUE;
    BuyScheme3[shift] = EMPTY_VALUE;
    SellScheme3[shift] = EMPTY_VALUE;
+   BuyScheme4[shift] = EMPTY_VALUE;
+   SellScheme4[shift] = EMPTY_VALUE;
 }
 
 void PlotSignal(const int shift, const int direction, const int scheme)
@@ -881,6 +1220,17 @@ void PlotSignal(const int shift, const int direction, const int scheme)
       else
          SellScheme3[shift] = High[shift] + padding;
    }
+   else if(scheme == 4)
+   {
+      if(direction > 0)
+         BuyScheme4[shift] = Low[shift] - padding;
+      else
+         SellScheme4[shift] = High[shift] + padding;
+   }
+   else if(scheme == 5)
+   {
+      return;
+   }
 }
 
 void DrawSignalDecorations(const int shift,
@@ -894,7 +1244,8 @@ void DrawSignalDecorations(const int shift,
                            const int zoneShift,
                            const double zoneLow,
                            const double zoneHigh,
-                           const ZoneInfo &fvgInfo)
+                           const ZoneInfo &fvgInfo,
+                           const string pivotLabel)
 {
    color baseColor = StructureColor(direction);
    double labelOffset = 18.0 * g_pointValue;
@@ -913,7 +1264,8 @@ void DrawSignalDecorations(const int shift,
 
    if(InpShowOrderBlockZone && zoneShift >= 0)
    {
-      color zoneColor = (scheme == 2 && zoneShift >= 0 ? InpIFCColor : InpBlockColor);
+      bool usesIFCZone = (scheme == 2 || scheme == 4 || (scheme == 3 && zoneShift != idmShift && zoneShift >= 0));
+      color zoneColor = (usesIFCZone ? InpIFCColor : InpBlockColor);
       DrawZone(MakeObjectName("Zone", shift, scheme),
                PastTime(zoneShift, 2),
                FutureTime(shift, 5),
@@ -985,7 +1337,7 @@ void DrawSignalDecorations(const int shift,
       DrawTextLabel(MakeObjectName("IDMText", shift, scheme),
                     Time[idmShift],
                     idmPrice + (direction > 0 ? labelOffset : -labelOffset),
-                    "IDM",
+                    pivotLabel,
                     InpSweepColor,
                     InpStructureTextSize);
    }
@@ -1031,6 +1383,8 @@ void DrawSignalDecorations(const int shift,
                     baseColor,
                     InpStructureTextSize);
    }
+
+   DrawEntryPatternFrame(shift, direction, scheme, (scheme == 2 || (scheme == 3 && zoneShift != idmShift && zoneShift >= 0)));
 }
 
 int OnCalculate(const int rates_total,
@@ -1055,11 +1409,17 @@ int OnCalculate(const int rates_total,
          ObjectDelete(name);
    }
 
-   int start = rates_total - prev_calculated;
-   if(prev_calculated == 0)
-      start = MathMin(rates_total - 1, 800);
-   else
-      start = MathMin(start + 10, rates_total - 1);
+   ArrayInitialize(BuyScheme1, EMPTY_VALUE);
+   ArrayInitialize(SellScheme1, EMPTY_VALUE);
+   ArrayInitialize(BuyScheme2, EMPTY_VALUE);
+   ArrayInitialize(SellScheme2, EMPTY_VALUE);
+   ArrayInitialize(BuyScheme3, EMPTY_VALUE);
+   ArrayInitialize(SellScheme3, EMPTY_VALUE);
+   ArrayInitialize(BuyScheme4, EMPTY_VALUE);
+   ArrayInitialize(SellScheme4, EMPTY_VALUE);
+
+   int calculationWindow = InpVisualLookbackBars + InpSignalLookback + InpHTFLookback + InpRetestWindow + 80;
+   int start = MathMin(rates_total - 1, MathMax(250, calculationWindow));
 
    for(int shift = start; shift >= 0; shift--)
    {
@@ -1082,6 +1442,9 @@ int OnCalculate(const int rates_total,
       int zoneShift = -1;
       double zoneLow = 0.0;
       double zoneHigh = 0.0;
+      int smtBlockShift = -1;
+      double smtLow = 0.0;
+      double smtHigh = 0.0;
 
       if(InpShowScheme1 && DetectScheme1(shift, direction, chochInfo, idmShift, zoneShift, zoneLow, zoneHigh))
       {
@@ -1092,7 +1455,7 @@ int OnCalculate(const int rates_total,
             noBos.shift = -1;
             noBos.level = 0.0;
             fvgInfo.exists = FindNearestFVG(shift, idmShift + InpRetestWindow, direction, fvgInfo.shift, fvgInfo.low, fvgInfo.high);
-            DrawSignalDecorations(shift, direction, 1, poiLow, poiHigh, chochInfo, noBos, idmShift, zoneShift, zoneLow, zoneHigh, fvgInfo);
+            DrawSignalDecorations(shift, direction, 1, poiLow, poiHigh, chochInfo, noBos, idmShift, zoneShift, zoneLow, zoneHigh, fvgInfo, "IDM");
          }
       }
 
@@ -1105,7 +1468,7 @@ int OnCalculate(const int rates_total,
             noBos.shift = -1;
             noBos.level = 0.0;
             fvgInfo.exists = FindNearestFVG(shift, idmShift + InpRetestWindow, direction, fvgInfo.shift, fvgInfo.low, fvgInfo.high);
-            DrawSignalDecorations(shift, direction, 2, poiLow, poiHigh, chochInfo, noBos, idmShift, zoneShift, zoneLow, zoneHigh, fvgInfo);
+            DrawSignalDecorations(shift, direction, 2, poiLow, poiHigh, chochInfo, noBos, idmShift, zoneShift, zoneLow, zoneHigh, fvgInfo, "IDM");
          }
       }
 
@@ -1119,7 +1482,34 @@ int OnCalculate(const int rates_total,
             if(ifcShift >= 0)
                activeZoneShift = ifcShift;
             fvgInfo.exists = FindNearestFVG(shift, idmShift + InpRetestWindow, direction, fvgInfo.shift, fvgInfo.low, fvgInfo.high);
-            DrawSignalDecorations(shift, direction, 3, poiLow, poiHigh, chochInfo, bosInfo, idmShift, activeZoneShift, zoneLow, zoneHigh, fvgInfo);
+            DrawSignalDecorations(shift, direction, 3, poiLow, poiHigh, chochInfo, bosInfo, idmShift, activeZoneShift, zoneLow, zoneHigh, fvgInfo, "IDM");
+         }
+      }
+
+      if(InpShowScheme4 && DetectScheme4(shift, direction, chochInfo, idmShift, zoneShift, zoneLow, zoneHigh))
+      {
+         PlotSignal(shift, direction, 4);
+         if(shift <= InpVisualLookbackBars)
+         {
+            StructureBreak noBos;
+            noBos.shift = -1;
+            noBos.level = 0.0;
+            fvgInfo.exists = FindNearestFVG(shift, zoneShift + InpRetestWindow, direction, fvgInfo.shift, fvgInfo.low, fvgInfo.high);
+            DrawSignalDecorations(shift, direction, 4, poiLow, poiHigh, chochInfo, noBos, idmShift, zoneShift, zoneLow, zoneHigh, fvgInfo, "LIQ");
+         }
+      }
+
+      if(InpShowScheme5 && DetectScheme5(shift, direction, chochInfo, idmShift, zoneShift, smtBlockShift, zoneLow, zoneHigh, smtLow, smtHigh))
+      {
+         PlotSignal(shift, direction, 5);
+         if(shift <= InpVisualLookbackBars)
+         {
+            StructureBreak noBos;
+            noBos.shift = -1;
+            noBos.level = 0.0;
+            fvgInfo.exists = FindNearestFVG(shift, idmShift + InpRetestWindow, direction, fvgInfo.shift, fvgInfo.low, fvgInfo.high);
+            DrawSignalDecorations(shift, direction, 5, poiLow, poiHigh, chochInfo, noBos, idmShift, zoneShift, zoneLow, zoneHigh, fvgInfo, "IDM");
+            DrawSecondaryBlockHint(shift, 5, smtBlockShift, smtLow, smtHigh, "SMT block");
          }
       }
    }
